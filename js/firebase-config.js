@@ -4,4 +4,11 @@
  * (Project settings → Your apps → Web app). These values are safe to publish: access is
  * controlled by firestore.rules, not by keeping them secret.
  */
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyD7RTxLfPP8QCv2TlTXAyEWI0XjeWptTSA',
+  authDomain: 'bdlog-e91c2.firebaseapp.com',
+  projectId: 'bdlog-e91c2',
+  storageBucket: 'bdlog-e91c2.firebasestorage.app',
+  messagingSenderId: '605716319941',
+  appId: '1:605716319941:web:1edc3052c1f50d56bbeaac'
+};
