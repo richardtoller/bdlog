@@ -1,2 +1,3 @@
 tools/.cache/
 tools/sync/node_modules
+*-debug.log
