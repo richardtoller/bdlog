@@ -1,0 +1,12 @@
+{
+  "name": "bdlog-sync",
+  "private": true,
+  "description": "Builds js/sync.js, Bird Log's shared-trip sync (Firebase Firestore).",
+  "scripts": {
+    "build": "esbuild sync-src.js --bundle --minify --format=iife --target=es2019 --legal-comments=none --outfile=../../js/sync.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.24.2",
+    "firebase": "11.10.0"
+  }
+}

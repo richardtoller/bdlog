@@ -24,6 +24,7 @@ It's an installable web app (PWA). It runs in your phone's browser, can be added
   - order: taxonomic, order seen or A–Z
   - optional extras: group headings, scientific names, counts, notes, a highlights list, a trip header and Wikipedia links
   - output: copy to clipboard (HTML is copied as formatted text, so it pastes straight into a visual editor), share via your phone's share sheet, or download a file
+- **Shared trips** (optional, needs a free Firebase project, see below): tap **🔗 Share** on a trip and everyone using the app can see and edit it. Birds, counts, notes and trip details sync between phones within seconds. Edits made without signal sync later. Two people logging the same bird at once both count. Set **Your name** to show who added each bird. **Copy** keeps a private copy of a shared trip.
 - **Backup & restore**: back up everything to a JSON file, for safety or to move to a new phone.
 
 ## Getting it onto your phone
@@ -59,6 +60,9 @@ python3 -m http.server 8000
 | `js/guides.js` | Fieldcraft tips and the "tricky pairs" ID guides |
 | `js/export.js` | Builds the HTML, Markdown, text and CSV exports |
 | `js/app.js` | UI, search, storage, trips and sightings |
+| `js/firebase-config.js` | Firebase settings for shared trips (`null` means sharing is off) |
+| `js/sync.js` | Shared-trip sync, built from `tools/sync/sync-src.js` |
+| `firestore.rules`, `firebase.json` | Firestore security rules |
 | `sw.js` | Service worker for offline use |
 | `manifest.webmanifest`, `icons/` | Installable-app metadata and icons |
 
@@ -74,3 +78,24 @@ python3 tools/build_images.py   # downloads the source paintings into tools/.cac
 ```
 
 Then bump `CACHE` in `sw.js`. If you replace an existing picture, also bump `IMG_CACHE`.
+
+## Shared trips (Firebase)
+
+Sharing is off until `js/firebase-config.js` holds a Firebase config. To turn it on:
+
+1. Go to <https://console.firebase.google.com>, click **Create a project**, name it (e.g. `bdlog`) and turn off Google Analytics.
+2. In the project, open **Build → Firestore Database → Create database**. Choose a location such as `europe-west2 (London)` and **Start in production mode**.
+3. Open the **Rules** tab, replace everything with the contents of `firestore.rules`, and click **Publish**.
+4. Open **Project settings** (the gear icon) → **General** → **Your apps**, click the **Web** (`</>`) icon, name the app `Bird Log` and register it. Hosting isn't needed.
+5. Copy the `firebaseConfig = { ... }` object it shows into `js/firebase-config.js`, in place of `null`:
+
+   ```js
+   window.FIREBASE_CONFIG = { apiKey: "...", authDomain: "...", projectId: "...", storageBucket: "...", messagingSenderId: "...", appId: "..." };
+   ```
+
+   These values aren't secret. Access is controlled by the rules.
+6. Bump `CACHE` in `sw.js` and push to `main`.
+
+**Who can see shared trips:** anyone who has the app's address can see, edit and delete shared trips. There is no login. Private trips never leave the phone.
+
+**Developing:** edit `tools/sync/sync-src.js`, then run `npm install && npm run build` in `tools/sync`. To test without a real project, run the Firestore emulator (`npx firebase-tools emulators:start --only firestore`) and open the app with `?emulator=127.0.0.1:8080`.

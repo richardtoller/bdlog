@@ -12,12 +12,12 @@
     try {
       const s = JSON.parse(localStorage.getItem(KEY));
       if (s && Array.isArray(s.trips)) {
-        s.settings = { gps: false, logSort: 'seen', ...(s.settings || {}) };
+        s.settings = { gps: false, logSort: 'seen', name: '', ...(s.settings || {}) };
         s.settings.export = { ...DEFAULT_EXPORT, ...(s.settings.export || {}) };
         return s;
       }
     } catch (e) { /* fall through */ }
-    return { trips: [], current: null, settings: { gps: false, logSort: 'seen', export: { ...DEFAULT_EXPORT } } };
+    return { trips: [], current: null, settings: { gps: false, logSort: 'seen', name: '', export: { ...DEFAULT_EXPORT } } };
   }
   let state = load();
   function save() {
@@ -50,6 +50,7 @@
       <figcaption>${src.photo ? 'Photo: ' : ''}${esc(src.artist)} · ${esc(src.license || 'Public domain')} · <a href="${page}" target="_blank" rel="noopener">source</a></figcaption></figure>`;
   }
   const currentTrip = () => state.trips.find(t => t.id === state.current) || null;
+  const getTrip = id => state.trips.find(t => t.id === id) || null;
   const fmtTime = iso => {
     if (!iso) return '';
     const d = new Date(iso);
@@ -136,6 +137,7 @@
     sheet.scrollTop = 0;
   }
   function hideSheet() {
+    flushNotes();
     $('#sheet').hidden = true; $('#sheet-backdrop').hidden = true;
     document.body.style.overflow = '';
     document.body.classList.remove('sheet-open');
@@ -146,6 +148,118 @@
   }
   window.addEventListener('popstate', () => { if (!$('#sheet').hidden) hideSheet(); });
   $('#sheet-backdrop').addEventListener('click', closeSheet);
+
+  // ---------- Shared trips (Firebase) ----------
+  // Shared trips live in Firestore; this device keeps a copy in localStorage for offline use.
+  // Every edit to a shared trip is applied here at once and also sent to Firestore, whose
+  // snapshots then replace the local copy, so all phones converge on the same list.
+  const sync = { wanted: !!window.FIREBASE_CONFIG || new URLSearchParams(location.search).has('emulator'), api: null, status: '' };
+  const remote = { trips: null, sightings: null, tripsCached: true, sightingsCached: true };
+  const isShared = t => !!(t && t.shared && sync.api);
+
+  function loadSync() {
+    if (!sync.wanted) return;
+    const el = document.createElement('script');
+    el.src = 'js/sync.js';
+    el.onload = () => { if (window.BirdSync && window.BirdSync.enabled) startSync(); };
+    el.onerror = () => { sync.status = 'offline'; updateSyncBadges(); };
+    document.head.appendChild(el);
+  }
+  function startSync() {
+    sync.api = window.BirdSync;
+    sync.api.start({
+      onTrips: (list, cached) => { remote.trips = list; remote.tripsCached = cached; applyRemote(); },
+      onSightings: (list, cached) => { remote.sightings = list; remote.sightingsCached = cached; applyRemote(); },
+      onStatus: st => { if (st !== sync.status) { sync.status = st; updateSyncBadges(); } },
+      onFail: msg => { console.warn(msg); toast('⚠️ ' + msg.split(':')[0]); }
+    });
+    render();
+  }
+  const normSighting = s => ({
+    name: s.name, sci: s.sci || '', count: Math.max(0, s.count | 0), heard: !!s.heard, star: !!s.star, notes: s.notes || '',
+    first: s.first || '', custom: !!s.custom, by: s.by || '',
+    ...(typeof s.lat === 'number' && typeof s.lon === 'number' ? { lat: s.lat, lon: s.lon } : {})
+  });
+  function applyRemote() {
+    if (!remote.trips || !remote.sightings) return;
+    // An empty first read from the offline cache may just mean the cache is cold: keep what we have.
+    const haveShared = state.trips.some(t => t.shared);
+    if (haveShared && ((remote.tripsCached && !remote.trips.length) || (remote.sightingsCached && !remote.sightings.length && remote.trips.length))) return;
+    const byTrip = new Map();
+    for (const s of remote.sightings) {
+      if (!byTrip.has(s.tripId)) byTrip.set(s.tripId, []);
+      byTrip.get(s.tripId).push(normSighting(s));
+    }
+    const ids = new Set(remote.trips.map(t => t.id));
+    state.trips = state.trips.filter(t => !t.shared || ids.has(t.id));
+    if (state.current && !getTrip(state.current)) state.current = null;
+    for (const rt of remote.trips) {
+      let t = getTrip(rt.id);
+      if (!t) { t = { id: rt.id, sightings: [] }; state.trips.unshift(t); }
+      Object.assign(t, { name: rt.name || 'Untitled trip', location: rt.location || '', start: rt.start || '', end: rt.end || '',
+        notes: rt.notes || '', created: rt.created || '', shared: true });
+      t.sightings = (byTrip.get(rt.id) || []).sort((a, b) => (a.first || '').localeCompare(b.first || ''));
+    }
+    state.trips.sort((a, b) => (b.start || b.created || '').localeCompare(a.start || a.created || ''));
+    save();
+    remoteRender();
+  }
+  // Re-render for changes from other phones, but never while someone is typing in the page.
+  let renderDeferred = false;
+  function remoteRender() {
+    const a = document.activeElement;
+    if (a && a.matches && a.matches('#view input, #view textarea, #view select')) { renderDeferred = true; return; }
+    render();
+  }
+  document.addEventListener('focusout', () => setTimeout(() => {
+    if (renderDeferred) { renderDeferred = false; remoteRender(); }
+  }, 0));
+  function syncLabel() {
+    if (!sync.api) return sync.status === 'offline' ? 'Offline' : 'Connecting…';
+    return { synced: '✓ Synced', syncing: 'Syncing…', offline: 'Offline: changes will sync later' }[sync.status] || 'Connecting…';
+  }
+  function updateSyncBadges() { document.querySelectorAll('.sync-badge').forEach(el => { el.textContent = syncLabel(); }); }
+
+  // Edits that work the same on private and shared trips.
+  function bumpCount(trip, name, delta) {
+    const s = trip && trip.sightings.find(x => x.name === name);
+    if (!s || (delta < 0 && s.count <= 0)) return s;
+    s.count += delta;
+    save();
+    if (isShared(trip)) sync.api.changeCount(trip.id, name, delta);
+    return s;
+  }
+  function patchSighting(trip, name, fields, remoteToo = true) {
+    const s = trip && trip.sightings.find(x => x.name === name);
+    if (!s) return;
+    Object.assign(s, fields);
+    save();
+    if (remoteToo && isShared(trip)) sync.api.setFields(trip.id, name, fields);
+  }
+  function removeSightingByName(trip, name) {
+    const idx = trip ? trip.sightings.findIndex(x => x.name === name) : -1;
+    if (idx < 0) return null;
+    const [s] = trip.sightings.splice(idx, 1);
+    save();
+    if (isShared(trip)) sync.api.removeSighting(trip.id, name);
+    return { s, idx };
+  }
+  // Notes are sent to Firestore after a pause in typing, not on every key.
+  const notesTimers = new Map();
+  function queueNotes(trip, name, text) {
+    patchSighting(trip, name, { notes: text }, false);
+    if (!isShared(trip)) return;
+    const k = trip.id + '|' + name;
+    clearTimeout(notesTimers.get(k)?.t);
+    notesTimers.set(k, { t: setTimeout(() => flushNote(k), 800), trip: trip.id, name, text });
+  }
+  function flushNote(k) {
+    const n = notesTimers.get(k); if (!n) return;
+    clearTimeout(n.t); notesTimers.delete(k);
+    if (sync.api) sync.api.setFields(n.trip, n.name, { notes: n.text });
+  }
+  const flushNotes = () => [...notesTimers.keys()].forEach(flushNote);
+  window.addEventListener('pagehide', flushNotes);
 
   // ---------- Trips & sightings ----------
   function newTrip(data) {
@@ -160,23 +274,24 @@
   function addSighting(name, custom = false) {
     const trip = currentTrip();
     if (!trip) { tripForm(); return; }
+    const tid = trip.id;
     const existing = trip.sightings.find(s => s.name.toLowerCase() === name.toLowerCase());
     if (existing) {
-      existing.count = (existing.count || 0) + 1;
-      save();
-      toast(`${existing.name}: count now ${existing.count}`, () => { existing.count--; save(); render(); });
+      const nm = existing.name;
+      bumpCount(trip, nm, 1);
+      toast(`${nm}: count now ${existing.count}`, () => { bumpCount(getTrip(tid), nm, -1); render(); });
     } else {
       const b = BY_NAME.get(name);
       const s = { name: b ? b.name : name, sci: b ? b.sci : '', count: 1, heard: false, star: false, notes: '',
         first: new Date().toISOString(), custom: !b || custom };
+      if (trip.shared && state.settings.name) s.by = state.settings.name;
       trip.sightings.push(s);
       save();
-      toast(`✓ ${s.name} added (#${trip.sightings.length})`, () => {
-        trip.sightings = trip.sightings.filter(x => x !== s); save(); render();
-      });
+      if (isShared(trip)) sync.api.addSighting(tid, s, true);
+      toast(`✓ ${s.name} added (#${trip.sightings.length})`, () => { removeSightingByName(getTrip(tid), s.name); render(); });
       if (state.settings.gps && navigator.geolocation) {
         navigator.geolocation.getCurrentPosition(pos => {
-          s.lat = +pos.coords.latitude.toFixed(5); s.lon = +pos.coords.longitude.toFixed(5); save();
+          patchSighting(getTrip(tid), s.name, { lat: +pos.coords.latitude.toFixed(5), lon: +pos.coords.longitude.toFixed(5) });
         }, () => {}, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
       }
     }
@@ -220,6 +335,7 @@
       <div class="card trip-head row">
         <div class="main" style="flex:1;min-width:0">
           <div class="muted small">${esc([trip.location, dr].filter(Boolean).join(' · ') || 'No location set')}</div>
+          ${trip.shared ? `<div class="row wrap" style="gap:6px;margin:4px 0"><span class="badge green">🔗 Shared</span><span class="badge sync-badge">${esc(syncLabel())}</span></div>` : ''}
           <button class="linkish small" data-act="edit-trip" data-id="${trip.id}">Edit trip details</button>
         </div>
         <div class="count">${trip.sightings.length}<small>species</small></div>
@@ -297,7 +413,7 @@
         <label class="check"><input type="checkbox" data-field="heard" ${s.heard ? 'checked' : ''}> Heard only</label>
         <label class="check"><input type="checkbox" data-field="star" ${s.star ? 'checked' : ''}> ★ Trip highlight</label>
         <label class="field"><span>Notes</span><textarea data-field="notes" placeholder="Where, behaviour, plumage…">${esc(s.notes)}</textarea></label>
-        <div class="muted small">First logged: ${esc(fmtTime(s.first))}
+        <div class="muted small">First logged: ${esc(fmtTime(s.first))}${s.by ? ` by ${esc(s.by)}` : ''}
           ${s.lat != null ? `<br>Location: <a href="https://www.openstreetmap.org/?mlat=${s.lat}&mlon=${s.lon}#map=15/${s.lat}/${s.lon}" target="_blank" rel="noopener">${s.lat}, ${s.lon}</a>` : ''}</div>
       </div>
       <div class="actions">
@@ -411,7 +527,7 @@
         <div class="card trip-card ${t.id === state.current ? 'active' : ''}">
           <div class="row">
             <div style="flex:1;min-width:0">
-              <div style="font-weight:700">${esc(t.name)} ${t.id === state.current ? '<span class="badge green">active</span>' : ''}</div>
+              <div style="font-weight:700">${esc(t.name)} ${t.id === state.current ? '<span class="badge green">active</span>' : ''} ${t.shared ? '<span class="badge">🔗 shared</span>' : ''}</div>
               <div class="muted small">${esc([t.location, Exporter.dateRange(t.start, t.end)].filter(Boolean).join(' · '))}</div>
             </div>
             <div style="text-align:right"><b style="font-size:1.3rem;color:var(--accent)">${t.sightings.length}</b><div class="muted small">species</div></div>
@@ -420,11 +536,20 @@
             ${t.id !== state.current ? `<button class="btn sm" data-act="activate" data-id="${t.id}">Open</button>` : `<button class="btn sm" data-tab-go="log">Log birds</button>`}
             <button class="btn sm primary" data-act="export" data-id="${t.id}">Export</button>
             <button class="btn sm" data-act="edit-trip" data-id="${t.id}">Edit</button>
+            ${sync.api && !t.shared ? `<button class="btn sm" data-act="share-trip" data-id="${t.id}">🔗 Share</button>` : ''}
+            ${t.shared ? `<button class="btn sm" data-act="copy-trip" data-id="${t.id}" title="Make a private copy on this phone">Copy</button>` : ''}
             <span class="spacer"></span>
             <button class="btn sm danger" data-act="delete-trip" data-id="${t.id}">Delete</button>
           </div>
         </div>`).join('') : `<div class="empty"><div class="big">🧭</div><p>No trips yet.</p><button class="btn primary" data-act="new-trip">Start a new trip</button></div>`}
 
+      ${sync.wanted ? `
+      <h3>Sharing</h3>
+      <div class="card">
+        <div class="row"><b>Shared trips</b><span class="spacer"></span><span class="badge sync-badge">${esc(syncLabel())}</span></div>
+        <p class="muted small" style="margin:6px 0 10px">Tap <b>🔗 Share</b> on a trip to share it. Everyone using Bird Log can then see and edit it, and changes appear on all phones within seconds. Edits made without signal sync when you're back online.</p>
+        <label class="field" style="margin:0"><span>Your name, shown next to birds you add to shared trips</span><input type="text" id="set-name" maxlength="40" autocomplete="name" placeholder="Optional" value="${esc(state.settings.name || '')}"></label>
+      </div>` : ''}
       <h3>Settings</h3>
       <div class="card">
         <label class="check"><input type="checkbox" id="set-gps" ${state.settings.gps ? 'checked' : ''}> Record GPS position with each new species</label>
@@ -437,7 +562,7 @@
       </div>
       <h3>Backup</h3>
       <div class="card">
-        <p class="muted small" style="margin-top:0">Your data is stored only on this device. Make a backup now and then, or to move your data to a new phone.</p>
+        <p class="muted small" style="margin-top:0">${sync.wanted ? 'Private trips are stored only on this device.' : 'Your data is stored only on this device.'} Make a backup now and then, or to move your data to a new phone.</p>
         <div class="row wrap">
           <button class="btn" data-act="backup">⬇️ Download backup</button>
           <label class="btn">⬆️ Restore<input type="file" id="restore" accept="application/json,.json" hidden></label>
@@ -459,6 +584,8 @@
           <label class="field" style="flex:1"><span>End date</span><input type="date" name="end" value="${esc(t ? t.end : '')}"></label>
         </div>
         <label class="field"><span>Trip notes (included in the blog export)</span><textarea name="notes" placeholder="Weather, highlights, the people you went with…">${esc(t ? t.notes : '')}</textarea></label>
+        ${!t && sync.api ? '<label class="check"><input type="checkbox" name="share"> 🔗 Share with everyone using Bird Log</label>' : ''}
+        ${t && t.shared ? '<p class="muted small">This is a shared trip: changes are seen by everyone using Bird Log.</p>' : ''}
         <div class="actions">
           <button type="button" class="btn" data-act="close">Cancel</button>
           <button type="submit" class="btn primary">${t ? 'Save' : 'Start trip'}</button>
@@ -622,20 +749,24 @@
         break;
       }
       case 'inc': case 'dec': {
-        const s = trip?.sightings.find(x => x.name === name); if (!s) break;
-        s.count = Math.max(0, (s.count || 0) + (act === 'inc' ? 1 : -1));
-        save();
+        const s = bumpCount(trip, name, act === 'inc' ? 1 : -1); if (!s) break;
         if (!$('#sheet').hidden) { const c = $('#sh-count'); if (c) c.textContent = s.count; }
         else render();
         break;
       }
       case 'sighting': sightingSheet(name); break;
       case 'remove': {
-        const idx = trip.sightings.findIndex(x => x.name === name);
-        if (idx < 0) break;
-        const [s] = trip.sightings.splice(idx, 1); save();
+        const tid = trip.id;
+        const r = removeSightingByName(trip, name);
+        if (!r) break;
         closeSheet();
-        toast(`Removed ${s.name}`, () => { trip.sightings.splice(idx, 0, s); save(); render(); });
+        toast(`Removed ${r.s.name}`, () => {
+          const t2 = getTrip(tid); if (!t2) return;
+          if (!t2.sightings.some(x => x.name === r.s.name)) t2.sightings.splice(Math.min(r.idx, t2.sightings.length), 0, r.s);
+          save();
+          if (isShared(t2)) sync.api.putSighting(tid, r.s);
+          render();
+        });
         break;
       }
       case 'log-sort': state.settings.logSort = el.dataset.v; save(); render(); break;
@@ -645,11 +776,36 @@
       case 'activate': state.current = id; save(); switchTab('log'); break;
       case 'delete-trip': {
         const t = state.trips.find(x => x.id === id);
-        if (t && confirm(`Delete “${t.name}” and its ${t.sightings.length} sightings? This can't be undone.`)) {
+        const msg = t && t.shared
+          ? `Delete “${t.name}” for everyone? It's a shared trip, so it will disappear from every phone using Bird Log. This can't be undone. (Tip: tap Copy first to keep a private copy.)`
+          : t && `Delete “${t.name}” and its ${t.sightings.length} sightings? This can't be undone.`;
+        if (t && confirm(msg)) {
           state.trips = state.trips.filter(x => x.id !== id);
           if (state.current === id) state.current = null;
-          save(); render(); toast('Trip deleted');
+          save();
+          if (isShared(t)) sync.api.deleteTrip(id);
+          render(); toast('Trip deleted');
         }
+        break;
+      }
+      case 'share-trip': {
+        const t = getTrip(id);
+        if (!t || !sync.api) break;
+        if (!confirm(`Share “${t.name}”? Everyone using Bird Log will be able to see and edit it, and delete it.`)) break;
+        t.shared = true;
+        if (state.settings.name) t.sightings.forEach(s => { if (!s.by) s.by = state.settings.name; });
+        save();
+        sync.api.shareTrip(t);
+        render();
+        toast('Shared. Everyone using Bird Log can now see and edit this trip.');
+        break;
+      }
+      case 'copy-trip': {
+        const t = getTrip(id); if (!t) break;
+        const c = JSON.parse(JSON.stringify(t));
+        Object.assign(c, { id: uid(), name: t.name + ' (copy)', shared: false, created: new Date().toISOString() });
+        state.trips.splice(state.trips.indexOf(t) + 1, 0, c);
+        save(); render(); toast('Private copy saved on this phone');
         break;
       }
       case 'export': exportSheet(id); break;
@@ -675,8 +831,7 @@
     if (t.id === 'add-q') { ui.addQ = t.value; renderAddResults(); return; }
     if (t.id === 'sp-q') { ui.speciesQ = t.value; renderSpeciesList(); return; }
     if (t.matches('[data-field="notes"]')) {
-      const s = currentTrip()?.sightings.find(x => x.name === t.closest('[data-sighting]').dataset.sighting);
-      if (s) { s.notes = t.value; save(); }
+      queueNotes(currentTrip(), t.closest('[data-sighting]').dataset.sighting, t.value);
     }
   });
 
@@ -692,8 +847,9 @@
   document.addEventListener('change', e => {
     const t = e.target;
     if (t.matches('[data-field="heard"], [data-field="star"]')) {
-      const s = currentTrip()?.sightings.find(x => x.name === t.closest('[data-sighting]').dataset.sighting);
-      if (s) { s[t.dataset.field] = t.checked; save(); }
+      patchSighting(currentTrip(), t.closest('[data-sighting]').dataset.sighting, { [t.dataset.field]: t.checked });
+    } else if (t.id === 'set-name') {
+      state.settings.name = t.value.trim().slice(0, 40); save();
     } else if (t.id === 'hide-scarce') { ui.hideScarce = t.checked; renderSpeciesList(); }
     else if (t.id === 'set-gps') {
       state.settings.gps = t.checked; save();
@@ -711,7 +867,7 @@
           if (!Array.isArray(data.trips)) throw new Error('bad');
           const existing = new Set(state.trips.map(x => x.id));
           const incoming = data.trips.filter(x => x && x.id && Array.isArray(x.sightings));
-          const added = incoming.filter(x => !existing.has(x.id));
+          const added = incoming.filter(x => !existing.has(x.id)).map(x => ({ ...x, shared: false }));
           if (!confirm(`Restore ${added.length} trip(s) from this backup? Trips you already have are kept.`)) return;
           state.trips.push(...added);
           state.trips.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
@@ -729,13 +885,17 @@
     e.preventDefault();
     const f = new FormData(e.target);
     const data = Object.fromEntries([...f.entries()].map(([k, v]) => [k, String(v).trim()]));
+    const share = !!data.share; delete data.share;
     const id = e.target.dataset.id;
     if (data.end && data.start && data.end < data.start) { toast('End date is before the start date'); return; }
     if (id) {
-      Object.assign(state.trips.find(x => x.id === id), data); save();
+      const t = getTrip(id);
+      Object.assign(t, data); save();
+      if (isShared(t)) sync.api.updateTrip(t);
       toast('Trip saved');
     } else {
-      newTrip(data);
+      const t = newTrip(data);
+      if (share && sync.api) { t.shared = true; save(); sync.api.shareTrip(t); }
       tab = 'log';
       toast('Trip started. Happy birding!');
     }
@@ -750,6 +910,7 @@
 
   // ---------- Boot ----------
   render();
+  loadSync();
   if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
     window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
   }

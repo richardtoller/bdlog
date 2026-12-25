@@ -1,0 +1,42 @@
+rules_version = '2';
+
+// Bird Log shared trips. Anyone with the app can read and edit shared trips, as intended.
+// These rules only check that what is written looks like a trip or a sighting and isn't huge.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function shortText(d, f, max) {
+      return !(f in d) || (d[f] is string && d[f].size() <= max);
+    }
+
+    match /trips/{tripId} {
+      allow read, delete: if true;
+      allow create, update: if request.resource.data.keys().hasOnly(['name', 'location', 'start', 'end', 'notes', 'created', 'updated'])
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && shortText(request.resource.data, 'name', 200)
+        && shortText(request.resource.data, 'location', 200)
+        && shortText(request.resource.data, 'start', 20)
+        && shortText(request.resource.data, 'end', 20)
+        && shortText(request.resource.data, 'notes', 20000)
+        && shortText(request.resource.data, 'created', 40);
+
+      match /sightings/{sightingId} {
+        allow read, delete: if true;
+        allow create, update: if request.resource.data.keys().hasOnly(['name', 'sci', 'count', 'heard', 'star', 'notes', 'first', 'custom', 'lat', 'lon', 'by', 'tripId', 'updated'])
+          && request.resource.data.tripId == tripId
+          && request.resource.data.name is string && request.resource.data.name.size() > 0
+          && shortText(request.resource.data, 'name', 200)
+          && shortText(request.resource.data, 'sci', 200)
+          && shortText(request.resource.data, 'notes', 5000)
+          && shortText(request.resource.data, 'first', 40)
+          && shortText(request.resource.data, 'by', 60)
+          && request.resource.data.count is int;
+      }
+    }
+
+    // Lets the app listen to all shared sightings at once.
+    match /{path=**}/sightings/{sightingId} {
+      allow read: if true;
+    }
+  }
+}

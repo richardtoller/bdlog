@@ -1,10 +1,11 @@
 // Offline support: cache the app shell, serve cache-first, refresh in the background.
 // Bird pictures go in their own cache so app updates don't throw them away.
-const CACHE = 'bdlog-v3';
+const CACHE = 'bdlog-v4';
 const IMG_CACHE = 'bdlog-img-v1';
 const ASSETS = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/birds.js', 'js/guides.js', 'js/images.js', 'js/export.js', 'js/app.js',
+  'js/firebase-config.js', 'js/sync.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'
 ];
 
