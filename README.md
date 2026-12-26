@@ -14,6 +14,7 @@ It's an installable web app (PWA). It runs in your phone's browser, can be added
   - scientific names
 
   Press Enter to add the top result. Logging the same species again adds 1 to its count. Each add can be undone.
+- **Journeys**: group trips into a journey, such as a week's holiday, with a name and start and end dates. A journey keeps a **grand list** of every species seen across its trips, with total counts and which trips each was seen on, and exports to your blog like a trip. Trips dated within a new journey are added automatically, and a new trip is added to the journey covering today. Journeys are kept on each phone but can include shared trips.
 - **Per-sighting details**: count, *heard only*, ★ trip highlight, notes, time first logged and optional GPS position.
 - **Custom species**: log anything not on the built-in list, such as a rarity or escape.
 - **Species browser**: 277 UK species in field-guide (taxonomic) order. Filter by group and hide scarce species. Each species card has a short ID description, status (resident, summer visitor, etc.), alternative names and a Wikipedia link.

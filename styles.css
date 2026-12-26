@@ -238,3 +238,4 @@ body.sheet-open .toast { bottom: auto; top: calc(env(safe-area-inset-top, 0px) +
 .cmp-img { border: 0; padding: 0; background: none; cursor: pointer; flex-shrink: 0; }
 .gimg { display: block; width: 104px; height: 104px; object-fit: contain; border-radius: 10px; background: var(--plate-bg); }
 .gimg.noimg { display: block; }
+.journey-card { cursor: pointer; border-left: 4px solid var(--accent); }

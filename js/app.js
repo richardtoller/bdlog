@@ -14,10 +14,11 @@
       if (s && Array.isArray(s.trips)) {
         s.settings = { gps: false, logSort: 'seen', name: '', ...(s.settings || {}) };
         s.settings.export = { ...DEFAULT_EXPORT, ...(s.settings.export || {}) };
+        if (!Array.isArray(s.journeys)) s.journeys = [];
         return s;
       }
     } catch (e) { /* fall through */ }
-    return { trips: [], current: null, settings: { gps: false, logSort: 'seen', name: '', export: { ...DEFAULT_EXPORT } } };
+    return { trips: [], journeys: [], current: null, settings: { gps: false, logSort: 'seen', name: '', export: { ...DEFAULT_EXPORT } } };
   }
   let state = load();
   function save() {
@@ -51,6 +52,46 @@
   }
   const currentTrip = () => state.trips.find(t => t.id === state.current) || null;
   const getTrip = id => state.trips.find(t => t.id === id) || null;
+
+  // ---------- Journeys ----------
+  // A journey groups trips (on this phone) and keeps a grand list of every species seen on them.
+  const getJourney = id => state.journeys.find(j => j.id === id) || null;
+  const journeyTrips = j => state.trips.filter(t => t.journeyId === j.id)
+    .sort((a, b) => (a.start || a.created || '').localeCompare(b.start || b.created || ''));
+  function journeyList(j) {
+    const trips = journeyTrips(j);
+    const map = new Map();
+    for (const t of trips) {
+      for (const s of t.sightings) {
+        let g = map.get(s.name);
+        if (!g) {
+          g = { name: s.name, sci: s.sci, custom: s.custom, count: 0, heard: true, star: false, first: s.first || '', trips: [] };
+          map.set(s.name, g);
+        }
+        g.count += s.count || 0;
+        g.heard = g.heard && !!s.heard;
+        g.star = g.star || !!s.star;
+        if (s.first && (!g.first || s.first < g.first)) g.first = s.first;
+        if (!g.trips.includes(t.name)) g.trips.push(t.name);
+      }
+    }
+    return [...map.values()];
+  }
+  // The journey as a trip-shaped object, so the exporter can turn its grand list into a blog post.
+  function journeyAsTrip(j) {
+    const trips = journeyTrips(j);
+    const multi = trips.length > 1;
+    return {
+      id: 'j:' + j.id, name: j.name, start: j.start, end: j.end, notes: j.notes || '',
+      location: [...new Set(trips.map(t => t.location).filter(Boolean))].join(', '),
+      sightings: journeyList(j).map(g => ({ ...g, notes: multi ? g.trips.join(', ') : '' }))
+    };
+  }
+  // A new trip dated inside a journey belongs to it by default.
+  function journeyForDate(date) {
+    if (!date) return null;
+    return state.journeys.find(j => j.start && date >= j.start && date <= (j.end || j.start)) || null;
+  }
   const fmtTime = iso => {
     if (!iso) return '';
     const d = new Date(iso);
@@ -264,7 +305,7 @@
   // ---------- Trips & sightings ----------
   function newTrip(data) {
     const t = { id: uid(), name: data.name || 'Untitled trip', location: data.location || '', start: data.start || todayISO(),
-      end: data.end || '', notes: data.notes || '', created: new Date().toISOString(), sightings: [] };
+      end: data.end || '', notes: data.notes || '', journeyId: data.journeyId || '', created: new Date().toISOString(), sightings: [] };
     state.trips.unshift(t);
     state.current = t.id;
     save();
@@ -523,11 +564,26 @@
         <div class="stat"><b>${yearSet.size}</b><span>${year} species</span></div>
         <div class="stat"><b>${life.size}</b><span>all-time species</span></div>
       </div>
+      <div class="row" style="margin:6px 0 8px"><h3 style="margin:0">Journeys</h3><span class="spacer"></span>
+        <button class="btn sm" data-act="new-journey">+ New journey</button></div>
+      ${state.journeys.length ? state.journeys.map(j => {
+        const n = journeyTrips(j).length, sp = journeyList(j).length;
+        return `<div class="card journey-card" data-act="journey" data-id="${j.id}" role="button" tabindex="0">
+          <div class="row">
+            <div style="flex:1;min-width:0">
+              <div style="font-weight:700">🧳 ${esc(j.name)}</div>
+              <div class="muted small">${esc([Exporter.dateRange(j.start, j.end), `${n} trip${n === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
+            </div>
+            <div style="text-align:right"><b style="font-size:1.3rem;color:var(--accent)">${sp}</b><div class="muted small">species</div></div>
+          </div>
+        </div>`;
+      }).join('') : `<p class="muted small" style="margin-top:0">Group trips into a journey, such as a week's holiday, to keep one list of everything seen across them.</p>`}
+      <h3>Trips</h3>
       ${state.trips.length ? state.trips.map(t => `
         <div class="card trip-card ${t.id === state.current ? 'active' : ''}">
           <div class="row">
             <div style="flex:1;min-width:0">
-              <div style="font-weight:700">${esc(t.name)} ${t.id === state.current ? '<span class="badge green">active</span>' : ''} ${t.shared ? '<span class="badge">🔗 shared</span>' : ''}</div>
+              <div style="font-weight:700">${esc(t.name)} ${t.id === state.current ? '<span class="badge green">active</span>' : ''} ${t.shared ? '<span class="badge">🔗 shared</span>' : ''} ${getJourney(t.journeyId) ? `<span class="badge">🧳 ${esc(getJourney(t.journeyId).name)}</span>` : ''}</div>
               <div class="muted small">${esc([t.location, Exporter.dateRange(t.start, t.end)].filter(Boolean).join(' · '))}</div>
             </div>
             <div style="text-align:right"><b style="font-size:1.3rem;color:var(--accent)">${t.sightings.length}</b><div class="muted small">species</div></div>
@@ -584,6 +640,10 @@
           <label class="field" style="flex:1"><span>End date</span><input type="date" name="end" value="${esc(t ? t.end : '')}"></label>
         </div>
         <label class="field"><span>Trip notes (included in the blog export)</span><textarea name="notes" placeholder="Weather, highlights, the people you went with…">${esc(t ? t.notes : '')}</textarea></label>
+        ${state.journeys.length ? `<label class="field"><span>Journey</span><select name="journeyId">
+          <option value="">None</option>
+          ${state.journeys.map(j => `<option value="${j.id}" ${(t ? t.journeyId === j.id : journeyForDate(todayISO())?.id === j.id) ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
+        </select></label>` : ''}
         ${!t && sync.api ? '<label class="check"><input type="checkbox" name="share"> 🔗 Share with everyone using Bird Log</label>' : ''}
         ${t && t.shared ? '<p class="muted small">This is a shared trip: changes are seen by everyone using Bird Log.</p>' : ''}
         <div class="actions">
@@ -594,10 +654,75 @@
     if (!t) setTimeout(() => $('#trip-form [name=name]')?.focus(), 250);
   }
 
+  // --- Journeys
+  function journeyForm(id) {
+    const j = id ? getJourney(id) : null;
+    const unassigned = state.trips.filter(t => !getJourney(t.journeyId));
+    openSheet(`
+      <h2>${j ? 'Edit journey' : 'New journey'}</h2>
+      <form id="journey-form" data-id="${j ? j.id : ''}" style="margin-top:12px">
+        <label class="field"><span>Journey name</span><input type="text" name="name" required placeholder="e.g. Scottish Highlands 2026" value="${esc(j ? j.name : '')}"></label>
+        <div class="row">
+          <label class="field" style="flex:1"><span>Start date</span><input type="date" name="start" required value="${esc(j ? j.start : todayISO())}"></label>
+          <label class="field" style="flex:1"><span>End date</span><input type="date" name="end" value="${esc(j ? j.end : '')}"></label>
+        </div>
+        <label class="field"><span>Notes (included in the blog export)</span><textarea name="notes" placeholder="Where you went, who with…">${esc(j ? j.notes || '' : '')}</textarea></label>
+        ${!j && unassigned.length ? `<label class="check"><input type="checkbox" name="adddated" checked> Add existing trips dated within the journey</label>` : ''}
+        <div class="actions">
+          <button type="button" class="btn" data-act="close">Cancel</button>
+          <button type="submit" class="btn primary">${j ? 'Save' : 'Create journey'}</button>
+        </div>
+      </form>`);
+    if (!j) setTimeout(() => $('#journey-form [name=name]')?.focus(), 250);
+  }
+  function journeySheet(id) {
+    const j = getJourney(id); if (!j) return;
+    const trips = journeyTrips(j);
+    const list = Exporter.sortSightings(journeyList(j), 'taxonomic');
+    const others = state.trips.filter(t => t.journeyId !== j.id);
+    openSheet(`
+      <h2>🧳 ${esc(j.name)}</h2>
+      <div class="muted small">${esc([Exporter.dateRange(j.start, j.end), `${trips.length} trip${trips.length === 1 ? '' : 's'}`, `${list.length} species`].filter(Boolean).join(' · '))}</div>
+      ${j.notes ? `<p class="small">${esc(j.notes)}</p>` : ''}
+      <div class="actions">
+        <button class="btn primary" data-act="export" data-id="j:${j.id}">Export grand list</button>
+        <button class="btn" data-act="edit-journey" data-id="${j.id}">Edit</button>
+      </div>
+      <h3>Trips</h3>
+      ${trips.length ? `<div class="list">${trips.map(t => `
+        <div class="item">
+          <div class="main" data-act="activate" data-id="${t.id}" role="button" tabindex="0">
+            <div class="name">${esc(t.name)} ${t.shared ? '<span class="flag">🔗</span>' : ''}</div>
+            <div class="sci">${esc([Exporter.dateRange(t.start, t.end), t.location].filter(Boolean).join(' · '))} · ${t.sightings.length} species</div>
+          </div>
+          <button class="btn sm" data-act="journey-remove-trip" data-id="${t.id}" aria-label="Remove ${esc(t.name)} from journey">Remove</button>
+        </div>`).join('')}</div>` : '<p class="muted small">No trips yet. Add one below, or pick this journey when you create or edit a trip.</p>'}
+      ${others.length ? `<label class="field" style="margin-top:10px"><span>Add a trip to this journey</span>
+        <select id="journey-add-trip" data-id="${j.id}"><option value="">Choose a trip…</option>
+          ${others.map(t => `<option value="${t.id}">${esc(t.name)}${t.start ? ' (' + esc(Exporter.dateRange(t.start, t.end)) + ')' : ''}${getJourney(t.journeyId) ? ' · in ' + esc(getJourney(t.journeyId).name) : ''}</option>`).join('')}
+        </select></label>` : ''}
+      <h3>Grand list · ${list.length} species</h3>
+      ${list.length ? `<div class="list grand-list">${list.map((g, i) => `
+        <button class="item" data-act="species" data-name="${esc(g.name)}">
+          <span class="num">${i + 1}</span>${thumb(g.name, 'thumb sm')}
+          <div class="main"><div class="name">${g.star ? '<span class="star">★</span> ' : ''}${esc(g.name)}${g.heard ? '<span class="flag">(heard)</span>' : ''}</div>
+          <div class="sci">${trips.length > 1 ? esc(g.trips.length === trips.length ? 'All trips' : g.trips.join(', ')) : esc(g.sci || '')}</div></div>
+          <span class="badge">× ${g.count}</span>
+        </button>`).join('')}</div>` : '<p class="muted small">Species from the journey\'s trips will appear here.</p>'}
+      <div class="actions">
+        <button class="btn danger" data-act="delete-journey" data-id="${j.id}">Delete journey</button>
+        <button class="btn" data-act="close">Close</button>
+      </div>`);
+  }
+
   // --- Export sheet
   let exportTripId = null;
+  const exportSubject = id => {
+    if (String(id).startsWith('j:')) { const j = getJourney(id.slice(2)); return j ? journeyAsTrip(j) : null; }
+    return getTrip(id);
+  };
   function exportSheet(id) {
-    const t = state.trips.find(x => x.id === id); if (!t) return;
+    const t = exportSubject(id); if (!t) return;
     exportTripId = id;
     const o = state.settings.export;
     const opt = (k, label, disabled) => `<label class="check"><input type="checkbox" data-eopt="${k}" ${o[k] ? 'checked' : ''} ${disabled ? 'disabled' : ''}> ${label}</label>`;
@@ -637,7 +762,7 @@
     updateExportPreview();
   }
   function exportOutput() {
-    const t = state.trips.find(x => x.id === exportTripId);
+    const t = exportSubject(exportTripId);
     return t ? Exporter.build(t, state.settings.export) : '';
   }
   function updateExportPreview() {
@@ -653,7 +778,7 @@
     }
   }
   function exportFilename() {
-    const t = state.trips.find(x => x.id === exportTripId);
+    const t = exportSubject(exportTripId);
     const slug = (t?.name || 'bird-list').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'bird-list';
     return `${slug}.${Exporter.EXT[state.settings.export.format]}`;
   }
@@ -685,7 +810,7 @@
   async function shareExport() {
     const out = exportOutput();
     const fmt = state.settings.export.format;
-    const t = state.trips.find(x => x.id === exportTripId);
+    const t = exportSubject(exportTripId);
     try {
       const file = new File([out], exportFilename(), { type: Exporter.MIME[fmt] });
       if ((fmt === 'csv' || fmt === 'html') && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -773,7 +898,7 @@
       case 'species': speciesSheet(name); break;
       case 'guide': guideSheet(+el.dataset.v); break;
       case 'group': ui.speciesGroup = el.dataset.v; render(); break;
-      case 'activate': state.current = id; save(); switchTab('log'); break;
+      case 'activate': state.current = id; save(); if (!$('#sheet').hidden) closeSheet(); switchTab('log'); break;
       case 'delete-trip': {
         const t = state.trips.find(x => x.id === id);
         const msg = t && t.shared
@@ -798,6 +923,22 @@
         sync.api.shareTrip(t);
         render();
         toast('Shared. Everyone using Bird Log can now see and edit this trip.');
+        break;
+      }
+      case 'new-journey': journeyForm(); break;
+      case 'edit-journey': journeyForm(id); break;
+      case 'journey': journeySheet(id); break;
+      case 'journey-remove-trip': {
+        const t = getTrip(id); if (!t) break;
+        const jid = t.journeyId; t.journeyId = ''; save(); journeySheet(jid);
+        break;
+      }
+      case 'delete-journey': {
+        const j = getJourney(id); if (!j) break;
+        if (!confirm(`Delete the journey “${j.name}”? Its trips are kept, just no longer grouped.`)) break;
+        state.journeys = state.journeys.filter(x => x.id !== id);
+        state.trips.forEach(t => { if (t.journeyId === id) t.journeyId = ''; });
+        save(); closeSheet(); toast('Journey deleted. Its trips are kept.');
         break;
       }
       case 'copy-trip': {
@@ -848,6 +989,8 @@
     const t = e.target;
     if (t.matches('[data-field="heard"], [data-field="star"]')) {
       patchSighting(currentTrip(), t.closest('[data-sighting]').dataset.sighting, { [t.dataset.field]: t.checked });
+    } else if (t.id === 'journey-add-trip' && t.value) {
+      const trip = getTrip(t.value); if (trip) { trip.journeyId = t.dataset.id; save(); journeySheet(t.dataset.id); }
     } else if (t.id === 'set-name') {
       state.settings.name = t.value.trim().slice(0, 40); save();
     } else if (t.id === 'hide-scarce') { ui.hideScarce = t.checked; renderSpeciesList(); }
@@ -870,6 +1013,8 @@
           const added = incoming.filter(x => !existing.has(x.id)).map(x => ({ ...x, shared: false }));
           if (!confirm(`Restore ${added.length} trip(s) from this backup? Trips you already have are kept.`)) return;
           state.trips.push(...added);
+          const haveJ = new Set(state.journeys.map(j => j.id));
+          (Array.isArray(data.journeys) ? data.journeys : []).forEach(j => { if (j && j.id && !haveJ.has(j.id)) state.journeys.push(j); });
           state.trips.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
           if (!state.current && data.current && state.trips.some(x => x.id === data.current)) state.current = data.current;
           save(); render(); toast(`Restored ${added.length} trip(s)`);
@@ -881,6 +1026,7 @@
   });
 
   document.addEventListener('submit', e => {
+    if (e.target.id === 'journey-form') { e.preventDefault(); saveJourney(e.target); return; }
     if (e.target.id !== 'trip-form') return;
     e.preventDefault();
     const f = new FormData(e.target);
@@ -901,6 +1047,24 @@
     }
     closeSheet();
   });
+
+  function saveJourney(form) {
+    const d = Object.fromEntries([...new FormData(form).entries()].map(([k, v]) => [k, String(v).trim()]));
+    if (d.end && d.start && d.end < d.start) { toast('End date is before the start date'); return; }
+    let j = getJourney(form.dataset.id);
+    if (j) Object.assign(j, { name: d.name, start: d.start, end: d.end, notes: d.notes });
+    else {
+      j = { id: uid(), name: d.name, start: d.start, end: d.end, notes: d.notes, created: new Date().toISOString() };
+      state.journeys.unshift(j);
+      if (d.adddated) state.trips.forEach(t => {
+        if (!getJourney(t.journeyId) && t.start && t.start >= j.start && t.start <= (j.end || j.start)) t.journeyId = j.id;
+      });
+    }
+    state.journeys.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
+    save();
+    journeySheet(j.id);
+    toast(form.dataset.id ? 'Journey saved' : 'Journey created');
+  }
 
   function switchTab(t) {
     tab = t;
