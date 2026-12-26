@@ -195,7 +195,7 @@
   // Every edit to a shared trip is applied here at once and also sent to Firestore, whose
   // snapshots then replace the local copy, so all phones converge on the same list.
   const sync = { wanted: !!window.FIREBASE_CONFIG || new URLSearchParams(location.search).has('emulator'), api: null, status: '' };
-  const remote = { trips: null, sightings: null, tripsCached: true, sightingsCached: true };
+  const remote = { trips: null, sightings: null, journeys: null, tripsCached: true, sightingsCached: true, journeysCached: true };
   const isShared = t => !!(t && t.shared && sync.api);
 
   function loadSync() {
@@ -211,6 +211,7 @@
     sync.api.start({
       onTrips: (list, cached) => { remote.trips = list; remote.tripsCached = cached; applyRemote(); },
       onSightings: (list, cached) => { remote.sightings = list; remote.sightingsCached = cached; applyRemote(); },
+      onJourneys: (list, cached) => { remote.journeys = list; remote.journeysCached = cached; applyRemote(); },
       onStatus: st => { if (st !== sync.status) { sync.status = st; updateSyncBadges(); } },
       onFail: msg => { console.warn(msg); toast('⚠️ ' + msg.split(':')[0]); }
     });
@@ -242,8 +243,31 @@
       t.sightings = (byTrip.get(rt.id) || []).sort((a, b) => (a.first || '').localeCompare(b.first || ''));
     }
     state.trips.sort((a, b) => (b.start || b.created || '').localeCompare(a.start || a.created || ''));
+    applyRemoteJourneys();
     save();
     remoteRender();
+  }
+  // Shared journeys and which trips are in them. Skipped until journeys have loaded, so a
+  // problem with journeys never stops trips from syncing.
+  function applyRemoteJourneys() {
+    const rjs = remote.journeys;
+    if (!rjs) return;
+    if (remote.journeysCached && !rjs.length && state.journeys.some(j => j.shared)) return;
+    const ids = new Set(rjs.map(j => j.id));
+    state.journeys = state.journeys.filter(j => !j.shared || ids.has(j.id));
+    const member = new Map();
+    for (const rj of rjs) {
+      let j = getJourney(rj.id);
+      if (!j) { j = { id: rj.id }; state.journeys.push(j); }
+      Object.assign(j, { name: rj.name || 'Untitled journey', start: rj.start || '', end: rj.end || '', notes: rj.notes || '',
+        created: rj.created || '', shared: true });
+      (Array.isArray(rj.tripIds) ? rj.tripIds : []).forEach(tid => member.set(tid, rj.id));
+    }
+    for (const t of state.trips) {
+      if (member.has(t.id)) t.journeyId = member.get(t.id);
+      else if (t.journeyId && (!getJourney(t.journeyId) || getJourney(t.journeyId).shared)) t.journeyId = '';
+    }
+    state.journeys.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
   }
   // Re-render for changes from other phones, but never while someone is typing in the page.
   let renderDeferred = false;
@@ -302,10 +326,30 @@
   const flushNotes = () => [...notesTimers.keys()].forEach(flushNote);
   window.addEventListener('pagehide', flushNotes);
 
+  function shareTripNow(t) {
+    if (t.shared || !sync.api) return;
+    t.shared = true;
+    if (state.settings.name) t.sightings.forEach(s => { if (!s.by) s.by = state.settings.name; });
+    save();
+    sync.api.shareTrip(t);
+  }
+  // Put a trip in a journey ('' for none). A shared journey only holds shared trips, so this
+  // shares the trip if needed; callers ask first.
+  function assignTrip(t, jid) {
+    jid = jid || '';
+    if (!t || (t.journeyId || '') === jid) return;
+    const old = getJourney(t.journeyId), j = getJourney(jid);
+    if (j && j.shared) shareTripNow(t);
+    if (old && old.shared && sync.api) sync.api.journeyRemoveTrip(old.id, t.id);
+    t.journeyId = jid;
+    if (j && j.shared && sync.api) sync.api.journeyAddTrip(j.id, t.id);
+    save();
+  }
+
   // ---------- Trips & sightings ----------
   function newTrip(data) {
     const t = { id: uid(), name: data.name || 'Untitled trip', location: data.location || '', start: data.start || todayISO(),
-      end: data.end || '', notes: data.notes || '', journeyId: data.journeyId || '', created: new Date().toISOString(), sightings: [] };
+      end: data.end || '', notes: data.notes || '', journeyId: '', created: new Date().toISOString(), sightings: [] };
     state.trips.unshift(t);
     state.current = t.id;
     save();
@@ -571,7 +615,7 @@
         return `<div class="card journey-card" data-act="journey" data-id="${j.id}" role="button" tabindex="0">
           <div class="row">
             <div style="flex:1;min-width:0">
-              <div style="font-weight:700">🧳 ${esc(j.name)}</div>
+              <div style="font-weight:700">🧳 ${esc(j.name)} ${j.shared ? '<span class="badge">🔗 shared</span>' : ''}</div>
               <div class="muted small">${esc([Exporter.dateRange(j.start, j.end), `${n} trip${n === 1 ? '' : 's'}`].filter(Boolean).join(' · '))}</div>
             </div>
             <div style="text-align:right"><b style="font-size:1.3rem;color:var(--accent)">${sp}</b><div class="muted small">species</div></div>
@@ -642,8 +686,8 @@
         <label class="field"><span>Trip notes (included in the blog export)</span><textarea name="notes" placeholder="Weather, highlights, the people you went with…">${esc(t ? t.notes : '')}</textarea></label>
         ${state.journeys.length ? `<label class="field"><span>Journey</span><select name="journeyId">
           <option value="">None</option>
-          ${state.journeys.map(j => `<option value="${j.id}" ${(t ? t.journeyId === j.id : journeyForDate(todayISO())?.id === j.id) ? 'selected' : ''}>${esc(j.name)}</option>`).join('')}
-        </select></label>` : ''}
+          ${state.journeys.map(j => `<option value="${j.id}" ${(t ? t.journeyId === j.id : journeyForDate(todayISO())?.id === j.id) ? 'selected' : ''}>${esc(j.name)}${j.shared ? ' 🔗' : ''}</option>`).join('')}
+        </select>${state.journeys.some(j => j.shared) ? '<span class="muted small" style="font-weight:400;margin-top:4px">Trips in a shared journey 🔗 are shared too.</span>' : ''}</label>` : ''}
         ${!t && sync.api ? '<label class="check"><input type="checkbox" name="share"> 🔗 Share with everyone using Bird Log</label>' : ''}
         ${t && t.shared ? '<p class="muted small">This is a shared trip: changes are seen by everyone using Bird Log.</p>' : ''}
         <div class="actions">
@@ -668,6 +712,8 @@
         </div>
         <label class="field"><span>Notes (included in the blog export)</span><textarea name="notes" placeholder="Where you went, who with…">${esc(j ? j.notes || '' : '')}</textarea></label>
         ${!j && unassigned.length ? `<label class="check"><input type="checkbox" name="adddated" checked> Add existing trips dated within the journey</label>` : ''}
+        ${!j && sync.api ? '<label class="check"><input type="checkbox" name="share"> 🔗 Share with everyone using Bird Log (its trips are shared too)</label>' : ''}
+        ${j && j.shared ? '<p class="muted small">This is a shared journey: changes are seen by everyone using Bird Log.</p>' : ''}
         <div class="actions">
           <button type="button" class="btn" data-act="close">Cancel</button>
           <button type="submit" class="btn primary">${j ? 'Save' : 'Create journey'}</button>
@@ -683,10 +729,12 @@
     openSheet(`
       <h2>🧳 ${esc(j.name)}</h2>
       <div class="muted small">${esc([Exporter.dateRange(j.start, j.end), `${trips.length} trip${trips.length === 1 ? '' : 's'}`, `${list.length} species`].filter(Boolean).join(' · '))}</div>
+      ${j.shared ? `<div class="row wrap" style="gap:6px;margin-top:6px"><span class="badge green">🔗 Shared</span><span class="badge sync-badge">${esc(syncLabel())}</span></div>` : ''}
       ${j.notes ? `<p class="small">${esc(j.notes)}</p>` : ''}
       <div class="actions">
         <button class="btn primary" data-act="export" data-id="j:${j.id}">Export grand list</button>
         <button class="btn" data-act="edit-journey" data-id="${j.id}">Edit</button>
+        ${sync.api && !j.shared ? `<button class="btn" data-act="share-journey" data-id="${j.id}">🔗 Share</button>` : ''}
       </div>
       <h3>Trips</h3>
       ${trips.length ? `<div class="list">${trips.map(t => `
@@ -697,9 +745,9 @@
           </div>
           <button class="btn sm" data-act="journey-remove-trip" data-id="${t.id}" aria-label="Remove ${esc(t.name)} from journey">Remove</button>
         </div>`).join('')}</div>` : '<p class="muted small">No trips yet. Add one below, or pick this journey when you create or edit a trip.</p>'}
-      ${others.length ? `<label class="field" style="margin-top:10px"><span>Add a trip to this journey</span>
+      ${others.length ? `<label class="field" style="margin-top:10px"><span>Add a trip to this journey${j.shared ? ' (private trips are shared when added)' : ''}</span>
         <select id="journey-add-trip" data-id="${j.id}"><option value="">Choose a trip…</option>
-          ${others.map(t => `<option value="${t.id}">${esc(t.name)}${t.start ? ' (' + esc(Exporter.dateRange(t.start, t.end)) + ')' : ''}${getJourney(t.journeyId) ? ' · in ' + esc(getJourney(t.journeyId).name) : ''}</option>`).join('')}
+          ${others.map(t => `<option value="${t.id}">${esc(t.name)}${j.shared && !t.shared ? ' (private)' : ''}${t.start ? ' (' + esc(Exporter.dateRange(t.start, t.end)) + ')' : ''}${getJourney(t.journeyId) ? ' · in ' + esc(getJourney(t.journeyId).name) : ''}</option>`).join('')}
         </select></label>` : ''}
       <h3>Grand list · ${list.length} species</h3>
       ${list.length ? `<div class="list grand-list">${list.map((g, i) => `
@@ -908,7 +956,11 @@
           state.trips = state.trips.filter(x => x.id !== id);
           if (state.current === id) state.current = null;
           save();
-          if (isShared(t)) sync.api.deleteTrip(id);
+          if (isShared(t)) {
+            sync.api.deleteTrip(id);
+            const j = getJourney(t.journeyId);
+            if (j && j.shared) sync.api.journeyRemoveTrip(j.id, id);
+          }
           render(); toast('Trip deleted');
         }
         break;
@@ -917,10 +969,7 @@
         const t = getTrip(id);
         if (!t || !sync.api) break;
         if (!confirm(`Share “${t.name}”? Everyone using Bird Log will be able to see and edit it, and delete it.`)) break;
-        t.shared = true;
-        if (state.settings.name) t.sightings.forEach(s => { if (!s.by) s.by = state.settings.name; });
-        save();
-        sync.api.shareTrip(t);
+        shareTripNow(t);
         render();
         toast('Shared. Everyone using Bird Log can now see and edit this trip.');
         break;
@@ -930,21 +979,36 @@
       case 'journey': journeySheet(id); break;
       case 'journey-remove-trip': {
         const t = getTrip(id); if (!t) break;
-        const jid = t.journeyId; t.journeyId = ''; save(); journeySheet(jid);
+        const jid = t.journeyId; assignTrip(t, ''); journeySheet(jid);
         break;
       }
       case 'delete-journey': {
         const j = getJourney(id); if (!j) break;
-        if (!confirm(`Delete the journey “${j.name}”? Its trips are kept, just no longer grouped.`)) break;
+        const msg = j.shared
+          ? `Delete the journey “${j.name}” for everyone? It's shared, so it will disappear from every phone. Its trips are kept.`
+          : `Delete the journey “${j.name}”? Its trips are kept, just no longer grouped.`;
+        if (!confirm(msg)) break;
         state.journeys = state.journeys.filter(x => x.id !== id);
         state.trips.forEach(t => { if (t.journeyId === id) t.journeyId = ''; });
-        save(); closeSheet(); toast('Journey deleted. Its trips are kept.');
+        save();
+        if (j.shared && sync.api) sync.api.deleteJourney(id);
+        closeSheet(); toast('Journey deleted. Its trips are kept.');
+        break;
+      }
+      case 'share-journey': {
+        const j = getJourney(id); if (!j || !sync.api) break;
+        const trips = journeyTrips(j), priv = trips.filter(t => !t.shared).length;
+        if (!confirm(`Share the journey “${j.name}”? Everyone using Bird Log will be able to see and edit it${priv ? `, and its ${priv} private trip${priv === 1 ? '' : 's'} will be shared too` : ''}.`)) break;
+        shareJourneyNow(j);
+        journeySheet(id);
+        toast('Journey shared');
         break;
       }
       case 'copy-trip': {
         const t = getTrip(id); if (!t) break;
         const c = JSON.parse(JSON.stringify(t));
         Object.assign(c, { id: uid(), name: t.name + ' (copy)', shared: false, created: new Date().toISOString() });
+        if (getJourney(c.journeyId)?.shared) c.journeyId = '';
         state.trips.splice(state.trips.indexOf(t) + 1, 0, c);
         save(); render(); toast('Private copy saved on this phone');
         break;
@@ -990,7 +1054,11 @@
     if (t.matches('[data-field="heard"], [data-field="star"]')) {
       patchSighting(currentTrip(), t.closest('[data-sighting]').dataset.sighting, { [t.dataset.field]: t.checked });
     } else if (t.id === 'journey-add-trip' && t.value) {
-      const trip = getTrip(t.value); if (trip) { trip.journeyId = t.dataset.id; save(); journeySheet(t.dataset.id); }
+      const trip = getTrip(t.value), j = getJourney(t.dataset.id);
+      if (trip && j) {
+        if (j.shared && !trip.shared && !confirm(`“${j.name}” is shared, so adding “${trip.name}” will share it with everyone using Bird Log. Continue?`)) { t.value = ''; return; }
+        assignTrip(trip, j.id); journeySheet(j.id);
+      }
     } else if (t.id === 'set-name') {
       state.settings.name = t.value.trim().slice(0, 40); save();
     } else if (t.id === 'hide-scarce') { ui.hideScarce = t.checked; renderSpeciesList(); }
@@ -1014,7 +1082,7 @@
           if (!confirm(`Restore ${added.length} trip(s) from this backup? Trips you already have are kept.`)) return;
           state.trips.push(...added);
           const haveJ = new Set(state.journeys.map(j => j.id));
-          (Array.isArray(data.journeys) ? data.journeys : []).forEach(j => { if (j && j.id && !haveJ.has(j.id)) state.journeys.push(j); });
+          (Array.isArray(data.journeys) ? data.journeys : []).forEach(j => { if (j && j.id && !haveJ.has(j.id)) state.journeys.push({ ...j, shared: false }); });
           state.trips.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
           if (!state.current && data.current && state.trips.some(x => x.id === data.current)) state.current = data.current;
           save(); render(); toast(`Restored ${added.length} trip(s)`);
@@ -1032,33 +1100,47 @@
     const f = new FormData(e.target);
     const data = Object.fromEntries([...f.entries()].map(([k, v]) => [k, String(v).trim()]));
     const share = !!data.share; delete data.share;
+    const journeyId = data.journeyId || ''; delete data.journeyId;
     const id = e.target.dataset.id;
     if (data.end && data.start && data.end < data.start) { toast('End date is before the start date'); return; }
     if (id) {
       const t = getTrip(id);
       Object.assign(t, data); save();
       if (isShared(t)) sync.api.updateTrip(t);
+      assignTrip(t, journeyId);
       toast('Trip saved');
     } else {
       const t = newTrip(data);
-      if (share && sync.api) { t.shared = true; save(); sync.api.shareTrip(t); }
+      if (share) shareTripNow(t);
+      assignTrip(t, journeyId);
       tab = 'log';
       toast('Trip started. Happy birding!');
     }
     closeSheet();
   });
 
+  function shareJourneyNow(j) {
+    const trips = journeyTrips(j);
+    trips.forEach(shareTripNow);
+    j.shared = true;
+    save();
+    sync.api.shareJourney(j, trips.map(t => t.id));
+  }
   function saveJourney(form) {
     const d = Object.fromEntries([...new FormData(form).entries()].map(([k, v]) => [k, String(v).trim()]));
     if (d.end && d.start && d.end < d.start) { toast('End date is before the start date'); return; }
     let j = getJourney(form.dataset.id);
-    if (j) Object.assign(j, { name: d.name, start: d.start, end: d.end, notes: d.notes });
-    else {
+    if (j) {
+      Object.assign(j, { name: d.name, start: d.start, end: d.end, notes: d.notes });
+      if (j.shared && sync.api) sync.api.updateJourney(j);
+    } else {
       j = { id: uid(), name: d.name, start: d.start, end: d.end, notes: d.notes, created: new Date().toISOString() };
+      const dated = d.adddated ? state.trips.filter(t => !getJourney(t.journeyId) && t.start && t.start >= j.start && t.start <= (j.end || j.start)) : [];
+      const priv = dated.filter(t => !t.shared).length;
+      if (d.share && sync.api && priv && !confirm(`Sharing this journey will also share its ${priv} private trip${priv === 1 ? '' : 's'}. Continue?`)) return;
       state.journeys.unshift(j);
-      if (d.adddated) state.trips.forEach(t => {
-        if (!getJourney(t.journeyId) && t.start && t.start >= j.start && t.start <= (j.end || j.start)) t.journeyId = j.id;
-      });
+      dated.forEach(t => { t.journeyId = j.id; });
+      if (d.share && sync.api) shareJourneyNow(j);
     }
     state.journeys.sort((a, b) => (b.start || '').localeCompare(a.start || ''));
     save();

@@ -5,6 +5,7 @@
  * Data model (see firestore.rules):
  *   trips/{tripId}                     name, location, start, end, notes, created, updated
  *   trips/{tripId}/sightings/{key}     name, sci, count, heard, star, notes, first, custom, lat, lon, by, tripId, updated
+ *   journeys/{journeyId}               name, start, end, notes, created, updated, tripIds (shared trips in it)
  *
  * One document per species per trip, keyed by the species name. Counts change with
  * increment(), so two people logging the same bird at once both count.
@@ -13,7 +14,7 @@ import { initializeApp } from 'firebase/app';
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, connectFirestoreEmulator,
   collection, collectionGroup, doc, onSnapshot, setDoc, updateDoc, deleteDoc, writeBatch, getDocs,
-  increment, serverTimestamp
+  increment, serverTimestamp, arrayUnion, arrayRemove
 } from 'firebase/firestore';
 
 const params = new URLSearchParams(location.search);
@@ -37,6 +38,7 @@ function init() {
 const key = name => 's-' + String(name).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const tripRef = id => doc(db, 'trips', id);
+const journeyRef = id => doc(db, 'journeys', id);
 const sightRef = (tripId, name) => doc(db, 'trips', tripId, 'sightings', key(name));
 const defined = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null));
 const fail = what => err => {
@@ -51,6 +53,12 @@ function tripData(t) {
     notes: t.notes || '', created: t.created || new Date().toISOString(), updated: serverTimestamp()
   };
 }
+function journeyData(j) {
+  return {
+    name: String(j.name || 'Untitled journey'), start: j.start || '', end: j.end || '', notes: j.notes || '',
+    created: j.created || new Date().toISOString(), updated: serverTimestamp()
+  };
+}
 function fullSighting(tripId, s) {
   return defined({
     name: s.name, sci: s.sci || '', count: Math.max(0, s.count | 0), heard: !!s.heard, star: !!s.star,
@@ -63,17 +71,28 @@ const BirdSync = {
   enabled: !!(config && config.projectId),
   key,
 
-  /** Listen to all shared trips and their sightings. Callbacks get plain objects. */
-  start({ onTrips, onSightings, onStatus, onFail }) {
+  /** Listen to all shared trips, their sightings and shared journeys. Callbacks get plain objects. */
+  start({ onTrips, onSightings, onJourneys, onStatus, onFail }) {
     init();
     if (onFail) onError = onFail;
-    const meta = { trips: null, sightings: null };
+    const meta = { trips: null, sightings: null, journeys: null };
     const status = () => {
-      if (!meta.trips || !meta.sightings) return;
-      const offline = meta.trips.fromCache || meta.sightings.fromCache;
-      const pending = meta.trips.hasPendingWrites || meta.sightings.hasPendingWrites;
+      const m = Object.values(meta);
+      if (m.some(x => !x)) return;
+      const offline = m.some(x => x.fromCache);
+      const pending = m.some(x => x.hasPendingWrites);
       onStatus && onStatus(offline ? 'offline' : pending ? 'syncing' : 'synced');
     };
+    onSnapshot(collection(db, 'journeys'), { includeMetadataChanges: true }, snap => {
+      meta.journeys = snap.metadata;
+      onJourneys(snap.docs.map(d => ({ ...d.data(), id: d.id })), snap.metadata.fromCache);
+      status();
+    }, err => {
+      // Don't let a journeys problem (e.g. old database rules) hold up the trips status.
+      meta.journeys = { fromCache: false, hasPendingWrites: false };
+      status();
+      fail('Could not load shared journeys')(err);
+    });
     onSnapshot(collection(db, 'trips'), { includeMetadataChanges: true }, snap => {
       meta.trips = snap.metadata;
       onTrips(snap.docs.map(d => ({ ...d.data(), id: d.id })), snap.metadata.fromCache);
@@ -128,6 +147,24 @@ const BirdSync = {
   /** Write a whole sighting, e.g. to undo a removal. */
   putSighting(tripId, s) {
     return setDoc(sightRef(tripId, s.name), fullSighting(tripId, s)).catch(fail('Could not save sighting'));
+  },
+
+  /** Share a journey. tripIds are the (already shared) trips in it. */
+  shareJourney(j, tripIds) {
+    return setDoc(journeyRef(j.id), { ...journeyData(j), tripIds: [...new Set(tripIds)].slice(0, 500) }).catch(fail('Sharing failed'));
+  },
+  updateJourney(j) {
+    return setDoc(journeyRef(j.id), journeyData(j), { merge: true }).catch(fail('Could not save journey'));
+  },
+  /** Delete a shared journey for everyone. Its trips are kept. */
+  deleteJourney(id) {
+    return deleteDoc(journeyRef(id)).catch(fail('Could not delete journey'));
+  },
+  journeyAddTrip(journeyId, tripId) {
+    return updateDoc(journeyRef(journeyId), { tripIds: arrayUnion(tripId), updated: serverTimestamp() }).catch(fail('Could not save journey'));
+  },
+  journeyRemoveTrip(journeyId, tripId) {
+    return updateDoc(journeyRef(journeyId), { tripIds: arrayRemove(tripId), updated: serverTimestamp() }).catch(fail('Could not save journey'));
   },
 
   removeSighting(tripId, name) {

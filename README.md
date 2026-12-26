@@ -14,7 +14,7 @@ It's an installable web app (PWA). It runs in your phone's browser, can be added
   - scientific names
 
   Press Enter to add the top result. Logging the same species again adds 1 to its count. Each add can be undone.
-- **Journeys**: group trips into a journey, such as a week's holiday, with a name and start and end dates. A journey keeps a **grand list** of every species seen across its trips, with total counts and which trips each was seen on, and exports to your blog like a trip. Trips dated within a new journey are added automatically, and a new trip is added to the journey covering today. Journeys are kept on each phone but can include shared trips.
+- **Journeys**: group trips into a journey, such as a week's holiday, with a name and start and end dates. A journey keeps a **grand list** of every species seen across its trips, with total counts and which trips each was seen on, and exports to your blog like a trip. Trips dated within a new journey are added automatically, and a new trip is added to the journey covering today. Journeys can be shared like trips: a shared journey, its trips and its grand list appear on every phone, and anyone can edit it. Sharing a journey shares its trips, and adding a private trip to a shared journey asks before sharing it. Deleting a journey never deletes its trips.
 - **Per-sighting details**: count, *heard only*, ★ trip highlight, notes, time first logged and optional GPS position.
 - **Custom species**: log anything not on the built-in list, such as a rarity or escape.
 - **Species browser**: 277 UK species in field-guide (taxonomic) order. Filter by group and hide scarce species. Each species card has a short ID description, status (resident, summer visitor, etc.), alternative names and a Wikipedia link.
@@ -25,7 +25,7 @@ It's an installable web app (PWA). It runs in your phone's browser, can be added
   - order: taxonomic, order seen or A–Z
   - optional extras: group headings, scientific names, counts, notes, a highlights list, a trip header and Wikipedia links
   - output: copy to clipboard (HTML is copied as formatted text, so it pastes straight into a visual editor), share via your phone's share sheet, or download a file
-- **Shared trips** (optional, needs a free Firebase project, see below): tap **🔗 Share** on a trip and everyone using the app can see and edit it. Birds, counts, notes and trip details sync between phones within seconds. Edits made without signal sync later. Two people logging the same bird at once both count. Set **Your name** to show who added each bird. **Copy** keeps a private copy of a shared trip.
+- **Shared trips and journeys** (optional, needs a free Firebase project, see below): tap **🔗 Share** on a trip and everyone using the app can see and edit it. Birds, counts, notes and trip details sync between phones within seconds. Edits made without signal sync later. Two people logging the same bird at once both count. Set **Your name** to show who added each bird. **Copy** keeps a private copy of a shared trip.
 - **Backup & restore**: back up everything to a JSON file, for safety or to move to a new phone.
 
 ## Getting it onto your phone
